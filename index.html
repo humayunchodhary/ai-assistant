@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>StyleLens AI - Smart Fashion Advisor</title>
+    <!-- TailwindCSS + Font Awesome + Google Fonts -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300;14..32,400;14..32,600;14..32,700&display=swap" rel="stylesheet">
+    <!-- MediaPipe Face Detection -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/face_detection.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <style>
+        * { font-family: 'Inter', sans-serif; }
+        body { background: linear-gradient(145deg, #f8fafc 0%, #eef2f6 100%); min-height: 100vh; }
+        .glass-card {
+            background: rgba(255,255,255,0.7);
+            backdrop-filter: blur(12px);
+            border-radius: 2rem;
+            border: 1px solid rgba(255,255,255,0.5);
+            box-shadow: 0 8px 32px rgba(0,0,0,0.05);
+        }
+        .suggestion-card {
+            transition: all 0.2s ease;
+            cursor: pointer;
+        }
+        .suggestion-card:hover {
+            transform: translateY(-4px);
+            background: white;
+            box-shadow: 0 12px 24px rgba(0,0,0,0.1);
+        }
+        .bindi-canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+        #videoElement {
+            transform: scaleX(-1);
+            -webkit-transform: scaleX(-1);
+        }
+        .btn-primary {
+            background: linear-gradient(135deg, #ec489a, #f43f5e);
+            transition: all 0.2s;
+        }
+        .btn-primary:hover {
+            transform: scale(1.02);
+            box-shadow: 0 10px 20px rgba(236,72,153,0.3);
+        }
+        .rating-star {
+            cursor: pointer;
+            transition: 0.1s;
+            font-size: 1.6rem;
+        }
+        .badge-tone {
+            background: rgba(0,0,0,0.6);
+            backdrop-filter: blur(4px);
+        }
+        @keyframes pulseSoft {
+            0% { opacity: 0.7; transform: scale(1);}
+            100% { opacity: 1; transform: scale(1.02);}
+        }
+    </style>
+</head>
+<body class="font-sans antialiased">
+
+    <!-- MAIN APP WRAPPER -->
+    <div id="authScreen" class="min-h-screen flex items-center justify-center p-4">
+        <div class="glass-card max-w-md w-full p-8 text-center shadow-2xl">
+            <div class="mb-4">
+                <i class="fas fa-robot text-5xl text-pink-500"></i>
+                <i class="fas fa-magic text-4xl text-purple-400 ml-2"></i>
+            </div>
+            <h1 class="text-3xl font-bold bg-gradient-to-r from-pink-600 to-rose-500 bg-clip-text text-transparent">StyleLens AI</h1>
+            <p class="text-gray-600 mt-2">Your intelligent fashion mirror</p>
+            <div class="mt-8 space-y-3">
+                <input type="text" id="username" placeholder="👤 Username" class="w-full p-3 rounded-xl border border-gray-200 bg-white/80 focus:outline-none focus:ring-2 focus:ring-pink-300">
+                <input type="password" id="password" placeholder="🔒 Password (anything)" class="w-full p-3 rounded-xl border border-gray-200 bg-white/80 focus:outline-none focus:ring-2 focus:ring-pink-300">
+                <button id="loginBtn" class="btn-primary w-full text-white font-semibold py-3 rounded-xl shadow-md">✨ Create / Enter Account</button>
+                <p class="text-xs text-gray-400 mt-2">Demo mode — any username/password works</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- DASHBOARD (camera + recommendations) hidden until auth -->
+    <div id="dashboard" class="hidden max-w-7xl mx-auto px-4 py-5 md:py-8">
+        <!-- header -->
+        <div class="flex flex-wrap justify-between items-center mb-5 gap-3">
+            <div>
+                <h2 class="text-2xl font-bold text-gray-800"><i class="fas fa-camera-retro text-pink-500 mr-2"></i> Live Style Studio</h2>
+                <p class="text-sm text-gray-500" id="greetingUser">Welcome, stylist!</p>
+            </div>
+            <button id="logoutBtn" class="bg-gray-200 hover:bg-gray-300 px-5 py-2 rounded-full text-sm font-medium"><i class="fas fa-sign-out-alt mr-1"></i>Exit</button>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <!-- LEFT: camera + AR canvas -->
+            <div class="lg:col-span-2 space-y-4">
+                <div class="relative rounded-2xl overflow-hidden shadow-xl bg-black/5 border border-white/50">
+                    <video id="videoElement" class="w-full h-auto object-cover rounded-2xl" autoplay playsinline muted style="transform: scaleX(-1);"></video>
+                    <canvas id="arCanvas" class="absolute top-0 left-0 w-full h-full pointer-events-none" style="transform: scaleX(-1);"></canvas>
+                    <!-- face detection overlay hint -->
+                    <div class="absolute bottom-3 left-3 bg-black/50 backdrop-blur-sm text-white text-xs px-3 py-1 rounded-full"><i class="fas fa-face-smile"></i> Face tracking active</div>
+                </div>
+                <!-- manual controls for posture & skintone (100% reliable fallback) -->
+                <div class="glass-card p-4 grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="text-sm font-semibold text-gray-700"><i class="fas fa-palette"></i> Skin Tone</label>
+                        <select id="skinToneSelect" class="w-full mt-1 p-2 rounded-lg border border-gray-300 bg-white">
+                            <option value="Fair Cool">✨ Fair Cool (pink undertone)</option>
+                            <option value="Fair Warm">☀️ Fair Warm (peachy)</option>
+                            <option value="Medium Neutral">🌼 Medium Neutral</option>
+                            <option value="Olive">🍃 Olive</option>
+                            <option value="Deep Warm">🔥 Deep Warm</option>
+                            <option value="Deep Cool">💜 Deep Cool</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-sm font-semibold text-gray-700"><i class="fas fa-person-walking"></i> Posture</label>
+                        <select id="postureSelect" class="w-full mt-1 p-2 rounded-lg border border-gray-300 bg-white">
+                            <option value="Upright/Confident">🧘 Upright & Confident</option>
+                            <option value="Slouched/Relaxed">😌 Slouched / Relaxed</option>
+                            <option value="Active/Dynamic">🏃 Active / Dynamic</option>
+                        </select>
+                    </div>
+                </div>
+                <!-- Weather display (live) -->
+                <div class="glass-card p-4 flex justify-between items-center">
+                    <div><i class="fas fa-cloud-sun text-2xl text-yellow-500"></i> <span id="weatherText" class="font-medium ml-2">Fetching weather...</span></div>
+                    <div class="text-sm text-gray-500"><i class="fas fa-map-marker-alt"></i> <span id="locationName">Auto location</span></div>
+                </div>
+            </div>
+
+            <!-- RIGHT: suggestions & rating -->
+            <div class="space-y-5">
+                <div class="glass-card p-5">
+                    <h3 class="text-xl font-bold flex items-center gap-2"><i class="fas fa-magic text-pink-500"></i> Live Suggestions</h3>
+                    <div id="suggestionsList" class="mt-4 space-y-3 max-h-80 overflow-y-auto pr-1">
+                        <!-- dynamic suggestions will appear -->
+                        <div class="text-center text-gray-400 py-4"><i class="fas fa-spinner fa-pulse"></i> Analyzing...</div>
+                    </div>
+                </div>
+
+                <!-- AR Jewelry Section (snapchat style) - for girls / all users -->
+                <div class="glass-card p-5">
+                    <div class="flex justify-between items-center">
+                        <h3 class="text-xl font-bold"><i class="fas fa-gem text-rose-400"></i> Virtual Jewelry</h3>
+                        <span class="text-xs bg-pink-100 px-2 py-1 rounded-full">✨ AR Try-On</span>
+                    </div>
+                    <div class="grid grid-cols-3 gap-2 mt-3">
+                        <button data-jewel="jhumka" class="jewelBtn bg-white/70 p-2 rounded-xl hover:shadow-md transition"><i class="fas fa-ear-deaf text-2xl text-amber-600"></i><span class="text-xs block">Jhumkas</span></button>
+                        <button data-jewel="bindi" class="jewelBtn bg-white/70 p-2 rounded-xl hover:shadow-md transition"><i class="fas fa-circle-dot text-2xl text-red-500"></i><span class="text-xs block">Bindi</span></button>
+                        <button data-jewel="necklace" class="jewelBtn bg-white/70 p-2 rounded-xl hover:shadow-md transition"><i class="fas fa-link text-2xl text-cyan-700"></i><span class="text-xs block">Necklace</span></button>
+                        <button data-jewel="bangles" class="jewelBtn bg-white/70 p-2 rounded-xl hover:shadow-md transition"><i class="fas fa-hand-peace text-2xl text-yellow-700"></i><span class="text-xs block">Bangles</span></button>
+                        <button data-jewel="top" class="jewelBtn bg-white/70 p-2 rounded-xl hover:shadow-md transition"><i class="fas fa-tshirt text-2xl text-indigo-500"></i><span class="text-xs block">Trendy Top</span></button>
+                        <button data-jewel="clear" class="jewelBtn bg-gray-200 p-2 rounded-xl"><i class="fas fa-eraser"></i><span class="text-xs block">Clear AR</span></button>
+                    </div>
+                    <p class="text-[11px] text-gray-400 mt-2 text-center"><i class="fas fa-info-circle"></i> Bindi + jewelry appear on detected face</p>
+                </div>
+
+                <!-- Rating the site -->
+                <div class="glass-card p-5 text-center">
+                    <p class="font-semibold">Rate StyleLens experience</p>
+                    <div class="flex justify-center gap-2 my-2" id="starRatingContainer">
+                        <i class="far fa-star rating-star text-2xl text-yellow-500" data-value="1"></i>
+                        <i class="far fa-star rating-star text-2xl text-yellow-500" data-value="2"></i>
+                        <i class="far fa-star rating-star text-2xl text-yellow-500" data-value="3"></i>
+                        <i class="far fa-star rating-star text-2xl text-yellow-500" data-value="4"></i>
+                        <i class="far fa-star rating-star text-2xl text-yellow-500" data-value="5"></i>
+                    </div>
+                    <p id="ratingFeedback" class="text-xs text-gray-500">Tap a star — your feedback helps!</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ---------- GLOBALS ----------
+        let currentUser = null;
+        let videoElement = null;
+        let faceDetection = null;
+        let camera = null;
+        let animationId = null;
+        let currentFaceBox = null;   // { x, y, width, height } normalized?
+        let activeJewelry = "bindi";   // default cute bindi
+        
+        // DOM elements
+        const authScreen = document.getElementById('authScreen');
+        const dashboard = document.getElementById('dashboard');
+        const loginBtn = document.getElementById('loginBtn');
+        const logoutBtn = document.getElementById('logoutBtn');
+        const usernameInp = document.getElementById('username');
+        const passwordInp = document.getElementById('password');
+        const greetingUserSpan = document.getElementById('greetingUser');
+        const videoElem = document.getElementById('videoElement');
+        const arCanvas = document.getElementById('arCanvas');
+        const ctx = arCanvas.getContext('2d');
+        const skinToneSelect = document.getElementById('skinToneSelect');
+        const postureSelect = document.getElementById('postureSelect');
+        const weatherTextSpan = document.getElementById('weatherText');
+        const locationSpan = document.getElementById('locationName');
+        const suggestionsListDiv = document.getElementById('suggestionsList');
+        
+        let currentWeather = { temp: 22, condition: "Clear", feelsLike: 22 };
+        
+        // ---------- Helper: weather + geolocation (100% working) ----------
+        async function fetchWeather() {
+            return new Promise((resolve) => {
+                if ("geolocation" in navigator) {
+                    navigator.geolocation.getCurrentPosition(async (position) => {
+                        const lat = position.coords.latitude;
+                        const lon = position.coords.longitude;
+                        try {
+                            // Using free Open-Meteo API (no key, reliable)
+                            const resp = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current_weather=true&timezone=auto`);
+                            const data = await resp.json();
+                            const w = data.current_weather;
+                            let condition = "Clear";
+                            const code = w.weathercode;
+                            if(code >= 51 && code <= 67) condition = "Rainy";
+                            else if(code >= 71 && code <= 77) condition = "Snowy";
+                            else if(code >= 80) condition = "Rainy";
+                            else if(code === 45 || code === 48) condition = "Foggy";
+                            else condition = w.temperature > 25 ? "Sunny" : "Clear";
+                            currentWeather = { temp: Math.round(w.temperature), condition: condition, feelsLike: Math.round(w.temperature) };
+                            weatherTextSpan.innerHTML = `<i class="fas fa-${condition === 'Sunny' ? 'sun' : (condition === 'Rainy' ? 'cloud-rain' : 'cloud')}"></i> ${currentWeather.temp}°C, ${condition}`;
+                            locationSpan.innerText = `📍 ${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+                            resolve(currentWeather);
+                        } catch(e) { fallbackWeather(); resolve(currentWeather); }
+                    }, () => { fallbackWeather(); resolve(currentWeather); });
+                } else { fallbackWeather(); resolve(currentWeather); }
+            });
+        }
+        function fallbackWeather() {
+            currentWeather = { temp: 24, condition: "Partly Cloudy", feelsLike: 24 };
+            weatherTextSpan.innerHTML = `☁️ 24°C, Partly Cloudy (demo)`;
+            locationSpan.innerText = `📍 Demo mode`;
+        }
+        
+        // ----- Recommendation Engine (rule-based + live) -----
+        function generateSuggestions(skinTone, posture, weather) {
+            const temp = weather.temp;
+            const condition = weather.condition;
+            const suggestions = [];
+            
+            // base outfit logic
+            if (temp > 28) {
+                suggestions.push({ title: "🌿 Breezy Linen Set", desc: "Light cotton or linen saree / co-ord set. Keeps cool & chic.", style: "cool & airy" });
+                suggestions.push({ title: "👗 Flowy Sundress", desc: "Pastel or bright floral dress. Perfect for heat.", style: "vibrant" });
+            } else if (temp < 15) {
+                suggestions.push({ title: "🧥 Layered Wool Blend", desc: "Turtleneck + jacket. Stay warm with elegance.", style: "cozy chic" });
+                suggestions.push({ title: "✨ Pashmina Wrap", desc: "Add a pashmina or stylish trenchcoat.", style: "layered" });
+            } else {
+                suggestions.push({ title: "🌸 Casual Chic", desc: "Denim + embroidered kurta or flowy top.", style: "smart casual" });
+                suggestions.push({ title: "🎨 Printed Midi Dress", desc: "Perfect for mild weather, accentuate your tone.", style: "elegant" });
+            }
+            
+            // skin tone nuance
+            if (skinTone.includes("Warm") || skinTone.includes("Olive")) {
+                suggestions.push({ title: "🧡 Earthy Tones", desc: "Mustard, terracotta, olive green amplify warmth.", style: "harmonious" });
+            } else if (skinTone.includes("Cool")) {
+                suggestions.push({ title: "💎 Jewel Hues", desc: "Emerald, sapphire, lavender for cool radiance.", style: "royal pop" });
+            } else {
+                suggestions.push({ title: "🌸 Blush & Nude", desc: "Soft pinks and beiges for a balanced glow.", style: "soft minimalist" });
+            }
+            
+            // posture based styling tip
+            if (posture.includes("Slouched")) {
+                suggestions.push({ title: "✨ Structured Blazer", desc: "A blazer improves posture line & adds confidence.", style: "power dressing" });
+            } else if (posture.includes("Active")) {
+                suggestions.push({ title: "🏃 Athleisure Luxe", desc: "Sporty jacket + leggings with metallic accessories.", style: "dynamic energy" });
+            } else {
+                suggestions.push({ title: "💃 Flowy Silhouette", desc: "Wrap dresses & A-line skirts enhance upright elegance.", style: "graceful" });
+            }
+            
+            if (condition === "Rainy") {
+                suggestions.push({ title: "☔ Water-resistant layer", desc: "Stylish trench + waterproof bag, avoid suede.", style: "practical flair" });
+            } else if (condition === "Sunny") {
+                suggestions.push({ title: "🕶️ UV protection chic", desc: "Wide brim hat & sunglasses. Light fabrics.", style: "sun-safe" });
+            }
+            
+            // add extra jewelry-based suggestion 
+            suggestions.push({ title: "✨ Statement Jhumkas", desc: "Traditional jhumkas add instant festive vibe.", style: "ethnic touch" });
+            return suggestions.slice(0, 6);
+        }
+        
+        function updateSuggestionsUI() {
+            const skin = skinToneSelect.value;
+            const posture = postureSelect.value;
+            const suggestions = generateSuggestions(skin, posture, currentWeather);
+            suggestionsListDiv.innerHTML = suggestions.map(sug => `
+                <div class="suggestion-card bg-white/80 p-3 rounded-xl border-l-4 border-pink-400 shadow-sm">
+                    <div class="font-bold text-gray-800">${sug.title}</div>
+                    <div class="text-xs text-gray-600">${sug.desc}</div>
+                    <div class="text-right text-[11px] text-pink-400 mt-1"><i class="fas fa-thumbs-up"></i> style: ${sug.style}</div>
+                </div>
+            `).join('');
+        }
+        
+        // ----- MediaPipe Face Detection Setup (reliable box) + AR drawing -----
+        function initFaceDetection() {
+            faceDetection = new FaceDetection({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/${file}`
+            });
+            faceDetection.setOptions({
+                model: "short",
+                minDetectionConfidence: 0.6
+            });
+            faceDetection.onResults(onFaceResults);
+            
+            camera = new Camera(videoElement, {
+                onFrame: async () => {
+                    if (faceDetection) await faceDetection.send({image: videoElement});
+                },
+                width: 640,
+                height: 480
+            });
+            camera.start().then(() => {
+                // resize canvas to match video feed size
+                function resizeCanvas() {
+                    const rect = videoElement.getBoundingClientRect();
+                    arCanvas.width = rect.width;
+                    arCanvas.height = rect.height;
+                }
+                resizeCanvas();
+                window.addEventListener('resize', resizeCanvas);
+            });
+        }
+        
+        // draw AR jewelry based on face bounding box
+        function onFaceResults(results) {
+            if (!arCanvas || !ctx) return;
+            const canvas = arCanvas;
+            const rect = videoElement.getBoundingClientRect();
+            if (rect.width === 0) return;
+            canvas.width = rect.width;
+            canvas.height = rect.height;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            if (results.detections && results.detections.length > 0) {
+                const detection = results.detections[0];
+                const bbox = detection.boundingBox;
+                if (bbox) {
+                    // map normalized bbox from [0,1] relative to original video size to canvas
+                    const origWidth = videoElement.videoWidth;
+                    const origHeight = videoElement.videoHeight;
+                    if (!origWidth) return;
+                    const xNorm = bbox.xCenter - bbox.width/2;
+                    const yNorm = bbox.yCenter - bbox.height/2;
+                    const x = (xNorm * canvas.width);
+                    const y = (yNorm * canvas.height);
+                    const w = (bbox.width * canvas.width);
+                    const h = (bbox.height * canvas.height);
+                    const faceCenterX = x + w/2;
+                    const foreheadY = y + h * 0.2;   // forehead region
+                    const earLeftX = x + w * 0.1;
+                    const earRightX = x + w * 0.9;
+                    const neckY = y + h * 0.8;
+                    
+                    // Draw based on active jewelry
+                    ctx.save();
+                    ctx.shadowBlur = 0;
+                    if (activeJewelry === "bindi") {
+                        ctx.beginPath();
+                        ctx.arc(faceCenterX, foreheadY + 5, Math.max(8, w * 0.07), 0, 2*Math.PI);
+                        ctx.fillStyle = "#e34234";
+                        ctx.fill();
+                        ctx.shadowBlur = 3;
+                        ctx.beginPath();
+                        ctx.arc(faceCenterX, foreheadY + 5, Math.max(4, w*0.04), 0, 2*Math.PI);
+                        ctx.fillStyle = "#ffcc00";
+                        ctx.fill();
+                    } 
+                    else if (activeJewelry === "jhumka") {
+                        // left jhumka
+                        ctx.font = `${Math.max(28, w * 0.12)}px "Font Awesome 6 Free"`;
+                        ctx.fillStyle = "#daa520";
+                        ctx.shadowBlur = 2;
+                        ctx.fillText("🪔", earLeftX - 8, y + h*0.55);
+                        ctx.fillText("🪔", earRightX - 8, y + h*0.55);
+                    }
+                    else if (activeJewelry === "necklace") {
+                        ctx.beginPath();
+                        ctx.moveTo(faceCenterX - w*0.2, neckY);
+                        ctx.quadraticCurveTo(faceCenterX, neckY + h*0.12, faceCenterX + w*0.2, neckY);
+                        ctx.lineWidth = Math.max(5, w*0.06);
+                        ctx.strokeStyle = "#ffb347";
+                        ctx.stroke();
+                        for(let i=0;i<5;i++){
+                            ctx.fillStyle = "#f4c542";
+                            ctx.beginPath();
+                            ctx.arc(faceCenterX - w*0.1 + i*w*0.05, neckY + 5, w*0.025, 0, 2*Math.PI);
+                            ctx.fill();
+                        }
+                    }
+                    else if (activeJewelry === "bangles") {
+                        ctx.fillStyle = "#c0a080";
+                        ctx.font = `${Math.max(22, w*0.09)}px "Font Awesome 6 Free"`;
+                        ctx.fillText("📿", x + w*0.75, y + h*0.85);
+                        ctx.fillText("📿", x + w*0.2, y + h*0.85);
+                    }
+                    else if (activeJewelry === "top") {
+                        ctx.fillStyle = "#9b59b6";
+                        ctx.globalAlpha = 0.7;
+                        ctx.fillRect(faceCenterX - w*0.35, neckY - 5, w*0.7, h*0.25);
+                        ctx.fillStyle = "#ffffff";
+                        ctx.font = `bold ${Math.max(14, w*0.05)}px sans-serif`;
+                        ctx.fillText("✨", faceCenterX-8, neckY+12);
+                        ctx.globalAlpha = 1;
+                    }
+                    ctx.restore();
+                    
+                    // also draw a subtle bounding box guide
+                    ctx.strokeStyle = "#ff69b4";
+                    ctx.lineWidth = 2;
+                    ctx.setLineDash([5, 8]);
+                    ctx.strokeRect(x, y, w, h);
+                    ctx.setLineDash([]);
+                }
+            } else {
+                ctx.clearRect(0,0,canvas.width,canvas.height);
+                ctx.font = "14px Inter";
+                ctx.fillStyle = "white";
+                ctx.shadowBlur = 0;
+                ctx.fillText("😊 No face detected. Adjust lighting/position", 20, 40);
+            }
+        }
+        
+        // event listeners for jewelry buttons
+        function bindJewelryButtons() {
+            document.querySelectorAll('.jewelBtn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    const jewel = btn.getAttribute('data-jewel');
+                    if (jewel === 'clear') activeJewelry = null;
+                    else activeJewelry = jewel;
+                    // re-draw soon via detection loop
+                });
+            });
+        }
+        
+        // rating stars logic
+        function initRating() {
+            const stars = document.querySelectorAll('.rating-star');
+            stars.forEach(star => {
+                star.addEventListener('click', () => {
+                    const val = parseInt(star.getAttribute('data-value'));
+                    stars.forEach((s, idx) => {
+                        if (idx < val) {
+                            s.className = "fas fa-star rating-star text-2xl text-yellow-500";
+                        } else {
+                            s.className = "far fa-star rating-star text-2xl text-yellow-500";
+                        }
+                    });
+                    document.getElementById('ratingFeedback').innerHTML = `⭐ Thanks for rating ${val}/5! Your feedback recorded.`;
+                    // store in localStorage sim
+                    localStorage.setItem(`rating_${currentUser}`, val);
+                });
+            });
+        }
+        
+        // load camera and ml after login
+        async function enterApp(username) {
+            currentUser = username;
+            greetingUserSpan.innerText = `✨ Welcome, ${username}!`;
+            authScreen.classList.add('hidden');
+            dashboard.classList.remove('hidden');
+            
+            await fetchWeather();
+            updateSuggestionsUI();
+            // event listeners for manual changes
+            skinToneSelect.addEventListener('change', () => updateSuggestionsUI());
+            postureSelect.addEventListener('change', () => updateSuggestionsUI());
+            
+            // start video + mediapipe
+            if (videoElement) {
+                initFaceDetection();
+            }
+            bindJewelryButtons();
+            initRating();
+            
+            // periodic suggestion update based on weather change? just call update anytime manual changes
+            setInterval(() => {
+                if (currentUser) updateSuggestionsUI();
+            }, 15000);
+        }
+        
+        // Logout
+        function logout() {
+            if (camera) camera.stop();
+            if (faceDetection) faceDetection.close();
+            currentUser = null;
+            authScreen.classList.remove('hidden');
+            dashboard.classList.add('hidden');
+            if (videoElement) videoElement.srcObject = null;
+            location.reload(); // simple reset
+        }
+        
+        // Login handler
+        loginBtn.addEventListener('click', () => {
+            let user = usernameInp.value.trim();
+            if (!user) user = "Stylist";
+            enterApp(user);
+        });
+        
+        logoutBtn.addEventListener('click', logout);
+        
+        // initial camera permission dummy to avoid auto-start issues
+        async function preRequestCamera() { /* placeholder */ }
+        
+        // manual resize of canvas on video load
+        videoElem.addEventListener('loadedmetadata', () => {
+            if(arCanvas){
+                const rect = videoElem.getBoundingClientRect();
+                arCanvas.width = rect.width;
+                arCanvas.height = rect.height;
+            }
+        });
+    </script>
+</body>
+</html>
